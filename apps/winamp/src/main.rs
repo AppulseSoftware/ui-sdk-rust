@@ -17,7 +17,8 @@ use std::rc::Rc;
 
 use rune::tok::TextStyle;
 use rune::{
-    App, AppSpec, Color, Cx, El, ImageFilter, Phase, ScrollSpec, Tx, col, el, row, text,
+    Align, App, AppSpec, Color, Cx, DisplayTarget, El, ImageFilter, OverlayPlacement, Phase,
+    ScreenEdge, ScrollSpec, SharedWindowSpec, Tx, col, el, row, text,
 };
 use serde_json::{Value, json};
 use ui_sdk_core::agent::{AgentAction, AgentError, AgentSchema, AgentSnapshot};
@@ -43,8 +44,11 @@ use crate::apple_music::{
 use crate::skin::{AMBER_THEME, VisMode, WinampSkin};
 
 const BUILTIN_SKINS: &[PickerItem<'static>] = &[
+    PickerItem::new("base", "Winamp 2.91 (Original)", "Bundled .wsz · Nullsoft Classic"),
     PickerItem::new("classified", "Winamp5 Classified v5.5", "Bundled .wsz · Webamp Museum"),
-    PickerItem::new("classic", "Winamp Classic 2.91", "Built-in · classic slate"),
+    PickerItem::new("ampboy", "AMPBOY v2.0", "Bundled .wsz · Game Boy DMG"),
+    PickerItem::new("mechanical", "MechanicalMein", "Bundled .wsz · Industrial Steel"),
+    PickerItem::new("mountaindew", "Mountain Dew", "Bundled .wsz · Extreme Citrus"),
     PickerItem::new("obsidian", "Obsidian Metal", "Built-in · dark titanium"),
     PickerItem::new("amber", "Amber Hi-Fi Deck", "Built-in · warm Nixie"),
 ];
@@ -162,6 +166,7 @@ impl Primitive for WinampTransport {
 
 pub struct WinampState {
     pub skin: WinampSkin,
+    pub demo_skins: Vec<WinampSkin>,
     pub skin_picker: PickerState,
     pub custom_skin_notice: Option<String>,
     pub double_size: SwitchState,
@@ -201,8 +206,9 @@ impl Default for WinampState {
         let initial_bars = demo_bars(2.4);
         let initial_peaks = initial_bars.map(|b| (b + 0.14).min(1.0));
         Self {
-            skin: WinampSkin::builtin("classified"),
-            skin_picker: PickerState::new("classified"),
+            skin: WinampSkin::builtin("base"),
+            demo_skins: Vec::new(),
+            skin_picker: PickerState::new("base"),
             custom_skin_notice: None,
             double_size: SwitchState::new(true),
             show_remaining: false,
@@ -577,6 +583,23 @@ fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color {
     Color::p3a(r, g, b, a)
 }
 
+#[inline]
+fn luma(c: [u8; 3]) -> f32 {
+    (0.299 * c[0] as f32 + 0.587 * c[1] as f32 + 0.114 * c[2] as f32) / 255.0
+}
+
+#[inline]
+fn contrast_safe(bg: [u8; 3], preferred: [u8; 3]) -> Color {
+    let bg_l = luma(bg);
+    if (luma(preferred) - bg_l).abs() >= 0.28 {
+        rgb(preferred)
+    } else if bg_l > 0.45 {
+        rgb([16, 20, 22])
+    } else {
+        rgb([242, 246, 250])
+    }
+}
+
 fn sprite_box(key: impl Into<String>, px: &rune::Pixels, x: f32, y: f32, w: f32, h: f32, sc: f32) -> El {
     el().key(key)
         .size(w * sc, h * sc)
@@ -585,8 +608,7 @@ fn sprite_box(key: impl Into<String>, px: &rune::Pixels, x: f32, y: f32, w: f32,
         .image_filter(ImageFilter::Nearest)
 }
 
-fn render_main_deck(s: &WinampState, sc: f32, layer: &mut OverlayLayer) -> El {
-    let sk = &s.skin;
+fn render_main_deck(s: &WinampState, sk: &WinampSkin, sc: f32, layer: &mut OverlayLayer) -> El {
 
     // 1. Base MAIN.BMP (275×116)
     let mut deck = el()
@@ -614,7 +636,8 @@ fn render_main_deck(s: &WinampState, sc: f32, layer: &mut OverlayLayer) -> El {
             .window_drag(),
     );
 
-    // Classic Clutterbar `D` (Double-Size toggle) on left of LCD (10, 46, 8×8)
+    // Classic Clutterbar `D` (Double-Size toggle) hotspot on left of LCD (10, 45, 8×9)
+    // Kept transparent so the skin's own MAIN.BMP clutterbar art (e.g., AMPBOY's `O A I D V`) shines through.
     deck = deck.child(
         el().key("clutter-d")
             .role("button")
@@ -622,20 +645,9 @@ fn render_main_deck(s: &WinampState, sc: f32, layer: &mut OverlayLayer) -> El {
             .focusable(true)
             .size(8.0 * sc, 9.0 * sc)
             .absolute(10.0 * sc, 45.0 * sc)
-            .center()
             .on_press(|s: &mut WinampState| {
                 s.double_size.checked = !s.double_size.checked;
-            })
-            .child(
-                text("D")
-                    .font(TextStyle::new(6.0 * sc, 700.0).mono())
-                    .color(if s.double_size.checked {
-                        rgb(sk.accent_led)
-                    } else {
-                        rgb(sk.chrome_hi).alpha(0.55)
-                    })
-                    .a11y_hidden(),
-            ),
+            }),
     );
 
     // 3. Play/Pause/Stop LED icon (24, 28, 9×9)
@@ -1056,8 +1068,7 @@ fn render_main_deck(s: &WinampState, sc: f32, layer: &mut OverlayLayer) -> El {
 }
 
 /// Classic 10-band Winamp Equalizer drawer tinted from the active skin's chrome & LED palette.
-fn render_eq_drawer(s: &WinampState, sc: f32) -> El {
-    let sk = &s.skin;
+fn render_eq_drawer(s: &WinampState, sk: &WinampSkin, sc: f32) -> El {
     let w = 275.0 * sc;
     let h = 116.0 * sc;
 
@@ -1204,13 +1215,10 @@ fn render_eq_drawer(s: &WinampState, sc: f32) -> El {
 
 /// Classic Winamp Playlist Editor (`PL`) styled directly from the skin's `PLEDIT.TXT`,
 /// powered by `RovingFocus` + `Typeahead` (`fuzzy_score`) and synced with Apple Music.
-fn render_playlist_drawer(s: &WinampState, sc: f32) -> El {
-    let sk = &s.skin;
+fn render_playlist_drawer(s: &WinampState, sk: &WinampSkin, sc: f32) -> El {
     let min_h = 116.0 * sc;
     let pl_bg = rgb(sk.pledit.normal_bg);
     let pl_sel = rgb(sk.pledit.selected_bg);
-    let pl_norm = rgb(sk.pledit.normal);
-    let pl_cur = rgb(sk.pledit.current);
 
     let mut list = col()
         .key("playlist-box")
@@ -1270,6 +1278,20 @@ fn render_playlist_drawer(s: &WinampState, sc: f32) -> El {
             format!("{}. {} - {}", tr.index, tr.artist, tr.title)
         };
 
+        let row_bg = if focused {
+            sk.pledit.selected_bg
+        } else {
+            sk.pledit.normal_bg
+        };
+        let row_fg = contrast_safe(
+            row_bg,
+            if tr.current {
+                sk.pledit.current
+            } else {
+                sk.pledit.normal
+            },
+        );
+
         list = list.child(
             row()
                 .key(format!("pl-row-{}", tr.index))
@@ -1303,13 +1325,13 @@ fn render_playlist_drawer(s: &WinampState, sc: f32) -> El {
                     text(title_line)
                         .truncate()
                         .font(TextStyle::new(7.5 * sc, if tr.current { 700.0 } else { 500.0 }).mono())
-                        .color(if tr.current { pl_cur } else { pl_norm })
+                        .color(row_fg)
                         .a11y_hidden(),
                 )
                 .child(
                     text(format!("{mins}:{secs:02}"))
                         .font(TextStyle::new(7.5 * sc, 500.0).mono())
-                        .color(if tr.current { pl_cur } else { pl_norm })
+                        .color(row_fg)
                         .a11y_hidden(),
                 ),
         );
@@ -1317,9 +1339,11 @@ fn render_playlist_drawer(s: &WinampState, sc: f32) -> El {
 
     let status_right = format!(
         "{} · {}",
-        s.skin.id.trim_start_matches("wsz:"),
+        sk.id.trim_start_matches("wsz:"),
         if s.mcp_online { "MCP :7745" } else { "Drop .wsz" }
     );
+    let header_title_fg = contrast_safe(sk.chrome_dark, sk.accent_led);
+    let header_meta_fg = contrast_safe(sk.chrome_dark, sk.chrome_hi).alpha(0.8);
 
     col()
         .key("winamp-pl")
@@ -1341,12 +1365,12 @@ fn render_playlist_drawer(s: &WinampState, sc: f32) -> El {
                     text(format!("PLAYLIST · {}", s.music.playlist_name.to_uppercase()))
                         .truncate()
                         .font(TextStyle::new(7.0 * sc, 700.0).mono())
-                        .color(rgb(sk.accent_led)),
+                        .color(header_title_fg),
                 )
                 .child(
                     text(status_right)
                         .font(TextStyle::new(6.8 * sc, 500.0).mono())
-                        .color(rgb(sk.chrome_hi)),
+                        .color(header_meta_fg),
                 ),
         )
         .child(
@@ -1358,7 +1382,7 @@ fn render_playlist_drawer(s: &WinampState, sc: f32) -> El {
         )
 }
 
-pub fn view(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
+fn view_with_skin(s: &WinampState, sk: &WinampSkin) -> El {
     let sc = if s.double_size.checked { 2.0 } else { 1.0 };
     let mut layer = OverlayLayer::new();
 
@@ -1367,13 +1391,13 @@ pub fn view(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
         .w_full()
         .h_full()
         .min_h(0.0)
-        .fill(rgb(s.skin.chrome_dark))
+        .fill(rgb(sk.chrome_dark))
         .child(
             row()
                 .w_full()
                 .center()
-                .fill(rgb(s.skin.chrome_dark))
-                .child(render_main_deck(s, sc, &mut layer)),
+                .fill(rgb(sk.chrome_dark))
+                .child(render_main_deck(s, sk, sc, &mut layer)),
         );
 
     if s.eq_open.checked {
@@ -1381,28 +1405,68 @@ pub fn view(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
             row()
                 .w_full()
                 .center()
-                .fill(rgb(s.skin.chrome_dark))
-                .child(render_eq_drawer(s, sc)),
+                .fill(rgb(sk.chrome_dark))
+                .child(render_eq_drawer(s, sk, sc)),
         );
     }
     if s.pl_open.checked {
-        stack = stack.child(render_playlist_drawer(s, sc));
+        stack = stack.child(render_playlist_drawer(s, sk, sc));
     }
 
     root_with_layer(stack, layer)
 }
 
-fn parse_skin_cli_arg() -> Option<PathBuf> {
+pub fn view(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
+    view_with_skin(s, &s.skin)
+}
+
+fn view_demo_0(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
+    view_with_skin(s, s.demo_skins.first().unwrap_or(&s.skin))
+}
+
+fn view_demo_1(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
+    view_with_skin(s, s.demo_skins.get(1).unwrap_or(&s.skin))
+}
+
+fn view_demo_2(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
+    view_with_skin(s, s.demo_skins.get(2).unwrap_or(&s.skin))
+}
+
+fn view_demo_3(s: &WinampState, _cx: &mut Cx<WinampState>) -> El {
+    view_with_skin(s, s.demo_skins.get(3).unwrap_or(&s.skin))
+}
+
+fn cli_arg(flag: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
-    args.windows(2)
-        .find(|w| w[0] == "--skin")
-        .map(|w| PathBuf::from(&w[1]))
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+fn has_flag(flag: &str) -> bool {
+    std::env::args().any(|a| a == flag)
+}
+
+fn parse_pos_arg() -> Option<(f32, f32)> {
+    let raw = cli_arg("--pos")?;
+    let (xs, ys) = raw.split_once(',')?;
+    Some((xs.trim().parse().ok()?, ys.trim().parse().ok()?))
 }
 
 fn init_winamp() -> WinampState {
     let mut st = WinampState::default();
-    if let Some(path) = parse_skin_cli_arg() {
+    if let Some(id) = cli_arg("--skin-id") {
+        st.load_builtin_skin(&id);
+    }
+    if let Some(path) = cli_arg("--skin").map(PathBuf::from) {
         st.load_wsz_path(path);
+    }
+    if has_flag("--demo-all") {
+        st.load_builtin_skin("base");
+        st.demo_skins = vec![
+            WinampSkin::builtin("classified"),
+            WinampSkin::builtin("ampboy"),
+            WinampSkin::builtin("mechanical"),
+            WinampSkin::builtin("mountaindew"),
+        ];
     }
     st
 }
@@ -1410,21 +1474,50 @@ fn init_winamp() -> WinampState {
 fn main() {
     rune::prewarm_gpu();
 
+    let demo_all = has_flag("--demo-all");
+    let no_mcp = has_flag("--no-mcp");
+    let explicit_pos = parse_pos_arg();
+    let main_title = if demo_all {
+        "Winamp 2.91 (Original) — Apple Music"
+    } else {
+        "Winamp Classic — Apple Music"
+    };
+
     let spec = AppSpec::<WinampState> {
         poll: Some(step_poll),
         scenes: &[
+            ("base", |s| {
+                s.load_builtin_skin("base");
+                s.eq_open.checked = false;
+                s.pl_open.checked = true;
+            }),
             ("classified", |s| {
                 s.load_builtin_skin("classified");
                 s.eq_open.checked = false;
                 s.pl_open.checked = true;
             }),
+            ("ampboy", |s| {
+                s.load_builtin_skin("ampboy");
+                s.eq_open.checked = false;
+                s.pl_open.checked = true;
+            }),
+            ("mechanical", |s| {
+                s.load_builtin_skin("mechanical");
+                s.eq_open.checked = false;
+                s.pl_open.checked = true;
+            }),
+            ("mountaindew", |s| {
+                s.load_builtin_skin("mountaindew");
+                s.eq_open.checked = false;
+                s.pl_open.checked = true;
+            }),
             ("classic", |s| {
-                s.load_builtin_skin("classic");
+                s.load_builtin_skin("base");
                 s.eq_open.checked = false;
                 s.pl_open.checked = true;
             }),
             ("classic-full", |s| {
-                s.load_builtin_skin("classic");
+                s.load_builtin_skin("base");
                 s.eq_open.checked = true;
                 s.pl_open.checked = true;
             }),
@@ -1440,7 +1533,7 @@ fn main() {
             }),
             ("skin-menu", |s| {
                 s.skin_picker.popup.open = true;
-                s.skin_picker.roving.set_active("obsidian");
+                s.skin_picker.roving.set_active("ampboy");
                 s.eq_open.checked = false;
                 s.pl_open.checked = true;
             }),
@@ -1451,12 +1544,50 @@ fn main() {
                 s.pl_open.checked = true;
             }),
         ],
-        ..AppSpec::new("Winamp Classic — Apple Music", (550.0, 464.0), init_winamp, view)
+        ..AppSpec::new(main_title, (550.0, 464.0), init_winamp, view)
     };
 
     let app = App::new(spec);
     let handle = app.handle();
     app.on_ready(move |_| {
+        if let Some((x, y)) = explicit_pos {
+            handle.place(
+                DisplayTarget::Primary,
+                OverlayPlacement::Edge {
+                    edge: ScreenEdge::Top,
+                    margin: y,
+                    align: Align::Start,
+                    inset: x,
+                },
+            );
+        } else if demo_all {
+            // Arrange all 5 live Winamp skins in a 3+2 showcase grid sharing one Apple Music bridge!
+            handle.place(
+                DisplayTarget::Primary,
+                OverlayPlacement::Edge {
+                    edge: ScreenEdge::Top,
+                    margin: 90.0,
+                    align: Align::Start,
+                    inset: 140.0,
+                },
+            );
+            let extra: [(&str, &str, (f64, f64), fn(&WinampState, &mut Cx<WinampState>) -> El); 4] = [
+                ("winamp-classified", "Winamp5 Classified v5.5 — Apple Music", (720.0, 90.0), view_demo_0),
+                ("winamp-ampboy", "AMPBOY v2.0 — Apple Music", (1300.0, 90.0), view_demo_1),
+                ("winamp-mechanical", "MechanicalMein — Apple Music", (430.0, 600.0), view_demo_2),
+                ("winamp-mountaindew", "Mountain Dew — Apple Music", (1010.0, 600.0), view_demo_3),
+            ];
+            for (key, title, pos, view_fn) in extra {
+                let win = handle.open_shared_window(SharedWindowSpec::new(
+                    key,
+                    title,
+                    (550.0, 464.0),
+                    view_fn,
+                ));
+                win.set_logical_position(pos);
+            }
+        }
+
         // 1. Connect live Apple Music background bridge
         let h_music = handle.clone();
         let client = AppleMusicClient::spawn(move |snap| {
@@ -1474,20 +1605,22 @@ fn main() {
             tx.wake_at(tx.clock() + 1.0 / 30.0);
         });
 
-        // 2. Spawn embedded MCP server on :7745
-        let cfg = McpConfig::on_port(
-            std::env::var("WINAMP_MCP_PORT")
-                .ok()
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(7745),
-        );
-        match ui_sdk_mcp::spawn_for_app(handle.clone(), cfg) {
-            Ok(server) => {
-                eprintln!("winamp ui-sdk-mcp listening on {}", server.endpoint_url());
-                std::mem::forget(server);
-                handle.update(|s, _| s.mcp_online = true);
+        // 2. Spawn embedded MCP server on :7745 (unless --no-mcp)
+        if !no_mcp {
+            let cfg = McpConfig::on_port(
+                std::env::var("WINAMP_MCP_PORT")
+                    .ok()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(7745),
+            );
+            match ui_sdk_mcp::spawn_for_app(handle.clone(), cfg) {
+                Ok(server) => {
+                    eprintln!("winamp ui-sdk-mcp listening on {}", server.endpoint_url());
+                    std::mem::forget(server);
+                    handle.update(|s, _| s.mcp_online = true);
+                }
+                Err(err) => eprintln!("winamp mcp failed to bind: {err}"),
             }
-            Err(err) => eprintln!("winamp mcp failed to bind: {err}"),
         }
     })
     .run();
@@ -1500,10 +1633,30 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::skin::OBSIDIAN_THEME;
+    use crate::skin::{
+        AMPBOY_WSZ, BASE_291_WSZ, CLASSIFIED_WSZ, MECHANICAL_WSZ, MOUNTAIN_DEW_WSZ, OBSIDIAN_THEME,
+    };
     use rune::{Env, Runtime};
     use ui_sdk_mcp::{McpConfig, spawn_for_runner};
     use ui_sdk_rune::testing::{Pattern, check_pattern};
+
+    #[test]
+    fn all_five_bundled_wsz_skins_load_cleanly() {
+        let bundles = [
+            ("base", BASE_291_WSZ),
+            ("classified", CLASSIFIED_WSZ),
+            ("ampboy", AMPBOY_WSZ),
+            ("mechanical", MECHANICAL_WSZ),
+            ("mountaindew", MOUNTAIN_DEW_WSZ),
+        ];
+        for (name, bytes) in bundles {
+            let loaded = WinampSkin::from_wsz_bytes(name.into(), bytes)
+                .unwrap_or_else(|e| panic!("failed to load {name}: {e}"));
+            assert_eq!(loaded.volume_frames.len(), 28);
+            assert_eq!(loaded.balance_frames.len(), 28);
+            assert!(loaded.eqmain.is_some(), "{name} should include EQMAIN.BMP");
+        }
+    }
 
     #[test]
     fn wsz_zip_skin_roundtrip_loads_all_sheets_and_colors() {

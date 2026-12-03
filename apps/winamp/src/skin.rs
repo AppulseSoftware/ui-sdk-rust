@@ -311,20 +311,32 @@ pub const AMBER_THEME: SkinTheme = SkinTheme {
     pl_cur: [255, 242, 212],
 };
 
+pub const BASE_291_WSZ: &[u8] = include_bytes!("../skins/base-2.91.wsz");
 pub const CLASSIFIED_WSZ: &[u8] = include_bytes!("../skins/Winamp5_Classified_v5.5.wsz");
+pub const AMPBOY_WSZ: &[u8] = include_bytes!("../skins/AMPBOY.wsz");
+pub const MECHANICAL_WSZ: &[u8] = include_bytes!("../skins/mechancialmein.wsz");
+pub const MOUNTAIN_DEW_WSZ: &[u8] = include_bytes!("../skins/MountainDew.wsz");
 
 impl WinampSkin {
+    fn load_bundled_wsz(id: &str, name: &str, bytes: &[u8]) -> Self {
+        Self::from_wsz_bytes(name.into(), bytes)
+            .map(|mut s| {
+                s.id = id.into();
+                s
+            })
+            .unwrap_or_else(|_| Self::from_theme(CLASSIC_THEME))
+    }
+
     pub fn builtin(id: &str) -> Self {
         match id {
-            "classified" => Self::from_wsz_bytes("Winamp5 Classified v5.5".into(), CLASSIFIED_WSZ)
-                .map(|mut s| {
-                    s.id = "classified".into();
-                    s
-                })
-                .unwrap_or_else(|_| Self::from_theme(CLASSIC_THEME)),
+            "base" | "classic" => Self::load_bundled_wsz("base", "Winamp 2.91 (Original)", BASE_291_WSZ),
+            "classified" => Self::load_bundled_wsz("classified", "Winamp5 Classified v5.5", CLASSIFIED_WSZ),
+            "ampboy" => Self::load_bundled_wsz("ampboy", "AMPBOY v2.0", AMPBOY_WSZ),
+            "mechanical" => Self::load_bundled_wsz("mechanical", "MechanicalMein", MECHANICAL_WSZ),
+            "mountaindew" => Self::load_bundled_wsz("mountaindew", "Mountain Dew", MOUNTAIN_DEW_WSZ),
             "obsidian" => Self::from_theme(OBSIDIAN_THEME),
             "amber" => Self::from_theme(AMBER_THEME),
-            _ => Self::from_theme(CLASSIC_THEME),
+            _ => Self::load_bundled_wsz("base", "Winamp 2.91 (Original)", BASE_291_WSZ),
         }
     }
 
@@ -504,7 +516,21 @@ impl WinampSkin {
             volume_thumb.clone()
         };
 
-        let numbers = std::array::from_fn(|i| s.numbers.crop_pixels((i as u32) * 9, 0, 9, 13));
+        let minus_fg = if s.pledit.normal != [0, 0, 0] {
+            s.pledit.normal
+        } else {
+            fallback_theme.led
+        };
+        let numbers = std::array::from_fn(|i| {
+            if i == 11 && s.numbers.w < 108 {
+                let bg = s.numbers.get(94, 6);
+                let mut sp = Sprite::filled(9, 13, [bg[0], bg[1], bg[2], 255]);
+                sp.fill_rect(2, 6, 5, 1, [minus_fg[0], minus_fg[1], minus_fg[2], 255]);
+                sp.to_pixels()
+            } else {
+                s.numbers.crop_pixels((i as u32) * 9, 0, 9, 13)
+            }
+        });
 
         // Sample average chrome tones from MAIN.BMP so EQ/PL drawers match any loaded .wsz skin!
         let sample_bg = s.main.get(10, 100);
