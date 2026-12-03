@@ -1,0 +1,13 @@
+[package]
+name = "studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ui-sdk-core.workspace = true
+ui-sdk-rune.workspace = true
+ui-sdk-mcp.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
