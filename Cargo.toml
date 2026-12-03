@@ -5,6 +5,7 @@ members = [
     "crates/ui-sdk-rune",
     "crates/ui-sdk-mcp",
     "apps/studio",
+    "apps/winamp",
 ]
 
 [workspace.package]

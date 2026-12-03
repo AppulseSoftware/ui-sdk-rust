@@ -1,0 +1,15 @@
+[package]
+name = "winamp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ui-sdk-core.workspace = true
+ui-sdk-rune.workspace = true
+ui-sdk-mcp.workspace = true
+rune.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "gif"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
